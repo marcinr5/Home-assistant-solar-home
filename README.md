@@ -1,2 +1,2 @@
-These are files I created based on the YAM BMS project for others to use.
-The photos show the work-in-progress stage and what has been accomplished during my spare time.
+Always download the latest version—or the beta, which I find to be the best option.
+Earlier test versions and other non-beta releases serve as trials and include additional features.

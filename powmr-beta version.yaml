@@ -1,0 +1,1247 @@
+substitutions:
+  name: "powmr-inverter-1"
+  friendly_name: "POWMR-INVERTER-1"
+  short_name: "powmr1"
+  tx_pin: GPIO1
+  rx_pin: GPIO3
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp8266:
+  board: nodemcuv2
+
+logger:
+  level: INFO
+  baud_rate: 0
+
+api:
+  encryption:
+    key: "3uyL5vivVv9q3vlRRZk2VB3DyoHyQhgpqhmn0xiiS5I="
+
+web_server:
+  version: 3
+  sorting_groups:
+    - id: group_power
+      name: "1. Moc i Praca Bieżąca"
+      sorting_weight: 10
+    - id: group_energy
+      name: "2. Energia (Dzienna i Całkowita)"
+      sorting_weight: 20
+    - id: group_battery
+      name: "3. Bateria, Napięcia i Diagnostyka"
+      sorting_weight: 30
+    - id: group_settings
+      name: "4. Sterowanie i Priorytety"
+      sorting_weight: 40
+    - id: group_schedules
+      name: "5. Harmonogramy Ładowania i Rozładowania"
+      sorting_weight: 50
+
+ota:
+  - platform: esphome
+    encryption:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  manual_ip:
+    gateway: 192.168.100.1
+    static_ip: 192.168.100.95
+    subnet: 255.255.255.0
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Warsaw
+
+
+uart:
+  id: mod_bus
+  tx_pin: ${tx_pin}
+  rx_pin: ${rx_pin}
+  baud_rate: 9600
+  stop_bits: 1
+
+modbus:
+  id: tdt1_modbus
+  flow_control_pin: GPIO4
+  send_wait_time: 800ms
+
+modbus_controller:
+  - id: srne1
+    address: 0x01
+    modbus_id: tdt1_modbus
+    setup_priority: -10
+    update_interval: 60s
+    command_throttle: 500ms
+    max_cmd_retries: 1
+binary_sensor:
+  - platform: template
+    name: "PV powyżej 2500W (15 min)"
+    id: pv_high_power_15m
+    lambda: |-
+      if (isnan(id(srne_pv_total_power).state)) return false;
+      return id(srne_pv_total_power).state > 2500.0f;
+    filters:
+      - delayed_on: 15min
+      - delayed_off: 10min
+
+
+sensor:
+
+  # --- GRUPA 1: MOC I PRACA BIEŻĄCA ---
+  - platform: template
+    name: "PV Total Power"
+    id: srne_pv_total_power
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    lambda: |-
+      float pv1 = isnan(id(srne_pv1_power).state) ? 0.0 : id(srne_pv1_power).state;
+      float pv2 = isnan(id(srne_pv2_power).state) ? 0.0 : id(srne_pv2_power).state;
+      return pv1 + pv2;
+    update_interval: 5s
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 1
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "PV1 Power"
+    id: srne_pv1_power
+    register_type: holding
+    address: 0x0109
+    value_type: U_WORD
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 2
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "PV2 Power"
+    id: srne_pv2_power
+    register_type: holding
+    address: 0x0111
+    value_type: U_WORD
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 3
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Całkowita moc ład sieć+PV"
+    id: srne_charger_Power
+    register_type: holding
+    address: 0x010E
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 4
+
+  - platform: template
+    name: "Aktualny pobór mocy Total (Load)"
+    id: srne_current_load_Power
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    lambda: |-
+      float l1 = isnan(id(srne_load_power_l1).state) ? 0.0 : id(srne_load_power_l1).state;
+      float l2 = isnan(id(srne_load_power_l2).state) ? 0.0 : id(srne_load_power_l2).state;
+      float l3 = isnan(id(srne_load_power_l3).state) ? 0.0 : id(srne_load_power_l3).state;
+      return l1 + l2 + l3;
+    update_interval: 5s
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 5
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Pobór mocy L1 (Load)"
+    id: srne_load_power_l1
+    register_type: holding
+    address: 0x021B
+    value_type: U_WORD
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 6
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Pobór mocy L2 (Load)"
+    id: srne_load_power_l2
+    register_type: holding
+    address: 0x021F
+    value_type: U_WORD
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 7
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Pobór mocy L3 (Load)"
+    id: srne_load_power_l3
+    register_type: holding
+    address: 0x0234
+    value_type: U_WORD
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 8
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Battery SOC"
+    id: srne_SOC
+    register_type: holding
+    address: 0x0100
+    state_class: measurement
+    unit_of_measurement: "%"
+    device_class: battery
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 9
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Praca w sieci / Bypass (On-grid)"
+    id: srne_current_state_of_machine
+    register_type: holding
+    address: 0x0210
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 10
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Charger Status"
+    id: srne_Charger_Status
+    register_type: holding
+    address: 0x010B
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 11
+
+  - platform: template
+    name: "Pobor mocy z sieci"
+    id: srne_grid_import_power
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    lambda: |-
+      float v = id(srne_grid_voltage).state;
+      float a = id(srne_grid_current).state;
+      if (isnan(v) || isnan(a) || v < 50 || a <= 0) {
+        return 0.0;
+      }
+      return v * a;
+    update_interval: 5s
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 12
+
+  - platform: template
+    name: "Moc baterii (Total)"
+    id: srne_battery_total_power
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    lambda: |-
+      float v = id(srne_battery_voltage).state;
+      float a = id(srne_Battery_Current).state;
+      if (isnan(v) || isnan(a)) {
+        return 0.0;
+      }
+      return v * a;
+    update_interval: 5s
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 13
+
+  - platform: template
+    name: "Moc ladowania baterii"
+    id: srne_battery_charge_power
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    lambda: |-
+      float v = id(srne_battery_voltage).state;
+      float a = id(srne_Battery_Current).state;
+      if (isnan(v) || isnan(a) || a <= 0) {
+        return 0.0;
+      }
+      return v * a;
+    update_interval: 5s
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 14
+
+  - platform: template
+    name: "Moc rozladowania baterii"
+    id: srne_battery_discharge_power
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    device_class: power
+    state_class: measurement
+    lambda: |-
+      float v = id(srne_battery_voltage).state;
+      float a = id(srne_Battery_Current).state;
+      if (isnan(v) || isnan(a) || a >= 0) {
+        return 0.0;
+      }
+      return v * (-a);
+    update_interval: 5s
+    web_server:
+      sorting_group_id: group_power
+      sorting_weight: 15
+  # --- GRUPA 2: ENERGIA (DZIENNA I CAŁKOWITA - kWh) ---
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Moc wytworzona dziś (PV)"
+    id: srne_power_generation_of_the_day
+    register_type: holding
+    address: 0xF02F
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 1
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Pobór prądu obecny dzień (Load)"
+    id: srne_load_power_consumption_of_the_day
+    register_type: holding
+    address: 0xF030
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 2
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Pobrano z sieci dziś"
+    id: srne_pobrano_z_sieci_dzis
+    register_type: holding
+    address: 0xF03D
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 3
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Accumulated Solar generation"
+    id: srne_aaccumulated_solar_generation
+    register_type: holding
+    address: 0xF038
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 4
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Accumulated power consumption of load"
+    id: srne_accumulated_power_consumption_of_load
+    register_type: holding
+    address: 0xF03A
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 5
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Accumulated power consumption from mains"
+    id: srne_accumulated_power_consumption_by_load_from_mains
+    register_type: holding
+    address: 0xF048
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 6
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Accumulated charge from mains"
+    id: srne_accumulated_charge_from_mains
+    register_type: holding
+    address: 0xF046
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 7
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Historical load consumption from mains"
+    id: srne_historical_data_mains
+    register_type: holding
+    address: 0xF03C
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    device_class: energy
+    state_class: total_increasing
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 8
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Accumulated working hours of bypass"
+    id: srne_accumulated_working_hours_of_bypasss
+    register_type: holding
+    address: 0xF04B
+    unit_of_measurement: "h"
+    accuracy_decimals: 1
+    device_class: duration
+    state_class: total_increasing
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 9
+
+  - platform: integration
+    name: "Energia pobrana z sieci"
+    id: srne_grid_import_energy
+    sensor: srne_grid_import_power
+    time_unit: h
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 2
+    device_class: energy
+    state_class: total_increasing
+    integration_method: left
+    filters:
+      - multiply: 0.001
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 10
+
+  - platform: integration
+    name: "Energia wlozona do baterii"
+    id: srne_battery_charge_energy
+    sensor: srne_battery_charge_power
+    time_unit: h
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 2
+    device_class: energy
+    state_class: total_increasing
+    integration_method: left
+    filters:
+      - multiply: 0.001
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 11
+
+  - platform: integration
+    name: "Energia pobrana z baterii"
+    id: srne_battery_discharge_energy
+    sensor: srne_battery_discharge_power
+    time_unit: h
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 2
+    device_class: energy
+    state_class: total_increasing
+    integration_method: left
+    filters:
+      - multiply: 0.001
+    web_server:
+      sorting_group_id: group_energy
+      sorting_weight: 12
+  # --- GRUPA 3: BATERIA, NAPIĘCIA I DIAGNOSTYKA ---
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Battery Voltage"
+    id: srne_battery_voltage
+    register_type: holding
+    address: 0x0101
+    unit_of_measurement: "V"
+    accuracy_decimals: 1
+    device_class: voltage
+    state_class: measurement
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 1
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Battery Current"
+    id: srne_Battery_Current
+    register_type: holding
+    address: 0x0102
+    value_type: S_WORD
+    state_class: measurement
+    unit_of_measurement: "A"
+    device_class: current
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 2
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "PV1 Voltage"
+    id: srne_pv1_voltage
+    register_type: holding
+    address: 0x0107
+    value_type: U_WORD
+    unit_of_measurement: "V"
+    accuracy_decimals: 1
+    device_class: voltage
+    state_class: measurement
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 3
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "PV1 Current"
+    id: srne_pv1_current
+    register_type: holding
+    address: 0x0108
+    value_type: U_WORD
+    unit_of_measurement: "A"
+    accuracy_decimals: 1
+    device_class: current
+    state_class: measurement
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 4
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "PV2 Voltage"
+    id: srne_pv2_voltage
+    register_type: holding
+    address: 0x010F
+    value_type: U_WORD
+    unit_of_measurement: "V"
+    accuracy_decimals: 1
+    device_class: voltage
+    state_class: measurement
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 5
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "PV2 Current"
+    id: srne_pv2_current
+    register_type: holding
+    address: 0x0110
+    value_type: U_WORD
+    unit_of_measurement: "A"
+    accuracy_decimals: 1
+    device_class: current
+    state_class: measurement
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 6
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Grid Voltage"
+    id: srne_grid_voltage
+    register_type: holding
+    address: 0x0213
+    unit_of_measurement: "V"
+    accuracy_decimals: 1
+    device_class: voltage
+    state_class: measurement
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 7
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Grid Current"
+    id: srne_grid_current
+    register_type: holding
+    address: 0x0214
+    value_type: S_WORD
+    state_class: measurement
+    unit_of_measurement: "A"
+    device_class: current
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 8
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Grid Frequency"
+    id: srne_grid_freq
+    register_type: holding
+    address: 0x0215
+    unit_of_measurement: "Hz"
+    device_class: frequency
+    state_class: measurement
+    filters:
+      - multiply: 0.01
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 9
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Inverter Output Voltage"
+    id: srne_inverter_voltage
+    register_type: holding
+    address: 0x0216
+    unit_of_measurement: "V"
+    accuracy_decimals: 1
+    device_class: voltage
+    state_class: measurement
+    filters:
+      - multiply: 0.1
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 10
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Inverter Frequency"
+    id: srne_inverter_freq
+    register_type: holding
+    address: 0x0218
+    unit_of_measurement: "Hz"
+    device_class: frequency
+    state_class: measurement
+    filters:
+      - multiply: 0.01
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 11
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Fault Code"
+    id: srne_fault_code
+    register_type: holding
+    address: 0x0204
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 12
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Fault Code 2"
+    id: srne_fault_code2
+    register_type: holding
+    address: 0x0205
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 13
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Machine type code"
+    id: srne_machine_type_code
+    register_type: holding
+    address: 0x000B
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 14
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Charge cut-off SOC"
+    id: srne_cutoff
+    register_type: holding
+    address: 0xE00F
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 15
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Nominal battery capacity"
+    id: srne_bat_capacity
+    register_type: holding
+    address: 0xE002
+    web_server:
+      sorting_group_id: group_battery
+      sorting_weight: 16
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Priorytet wyjścia (odczyt)"
+    id: srne_output_priority
+    register_type: holding
+    address: 0xE204
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 20
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Priorytet ładowania (odczyt)"
+    id: srne_charger_priority
+    register_type: holding
+    address: 0xE20F
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 21
+select:
+  # --- GRUPA 4: STEROWANIE I PRIORYTETY ---
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Priorytet wyjścia (zmiana)"
+    id: srne_output_priority2
+    address: 0xE204
+    value_type: U_WORD
+    icon: "mdi:power"
+    optionsmap:
+      "SOL_O": 0
+      "UTI_1": 1
+      "SBU_2": 2
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 1
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Charger Source Priority (SNU)"
+    id: srne_charger_source_priority
+    address: 0xE20F
+    value_type: U_WORD
+    icon: "mdi:battery-charging-setting"
+    optimistic: false
+    optionsmap:
+      "Solar First / PV Priority (CSO)": 0
+      "Utility First / Mains Priority (CUB)": 1
+      "Solar & Utility / Hybrid Charging (SNU)": 2
+      "Only Solar / Only PV (OSO)": 3
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 2
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Overcharge Voltage (Preset)"
+    id: srne_overcharge_voltage2
+    address: 0xE008
+    value_type: U_WORD
+    icon: "mdi:power"
+    optionsmap:
+      "56.4": 141
+      "56.0": 140
+      "55.6": 139
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 3
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Typ Baterii (Battery Type)"
+    id: srne_battery_type_select
+    address: 0xE004
+    value_type: U_WORD
+    icon: "mdi:car-battery"
+    optimistic: false
+    optionsmap:
+      "User Defined (USER)": 0
+      "Sealed / AGM (SLD)": 1
+      "Gel (GEL)": 2
+      "Flooded (FLD)": 3
+      "LiFePO4 4S (12V)": 4
+      "LiFePO4 8S (24V)": 5
+      "LiFePO4 15S (48V)": 6
+      "LiFePO4 16S (48V)": 7
+      "Li-Ion / Ternary 3S": 8
+      "Li-Ion / Ternary 6S": 9
+      "Li-Ion / Ternary 7S": 10
+      "Li-Ion / Ternary 13S": 11
+      "Li-Ion / Ternary 14S": 12
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 4
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Komunikacja z BMS"
+    id: srne_bms_comms_enable
+    address: 0xE215
+    value_type: U_WORD
+    icon: "mdi:connection"
+    optimistic: false
+    optionsmap:
+      "Wyłączona (Bez BMS / Napięciowo)": 0
+      "RS485 BMS": 1
+      "CAN BMS": 2
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 5
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Protokół BMS"
+    id: srne_bms_protocol
+    address: 0xE216
+    value_type: U_WORD
+    icon: "mdi:protocol"
+    optimistic: false
+    optionsmap:
+      "Pylontech": 0
+      "SRNE / PowMr": 1
+      "Pace / Seplos": 2
+      "Growatt": 3
+      "UZ Energy": 4
+      "BYD": 5
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 6
+
+
+
+  # --- GRUPA 5: HARMONOGRAMY (WŁĄCZNIKI) ---
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "SRNE Ładowanie Czasowe (Harmonogram)"
+    id: srne_sectional_charge_enable
+    address: 0xE02C
+    value_type: U_WORD
+    icon: "mdi:calendar-clock"
+    optimistic: false
+    optionsmap:
+      "Wyłączone (Disabled)": 0
+      "Włączone (Enabled)": 1
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 1
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "SRNE Rozładowanie Czasowe (Harmonogram)"
+    id: srne_sectional_dicharge_enable
+    address: 0xE033
+    value_type: U_WORD
+    icon: "mdi:calendar-clock"
+    optimistic: false
+    optionsmap:
+      "Wyłączone (Disabled)": 0
+      "Włączone (Enabled)": 1
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 10
+number:
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Overcharge Voltage (Suwak)"
+    id: overcharge_voltage
+    address: 0xE005
+    register_type: holding
+    value_type: U_WORD
+    min_value: 48.0
+    max_value: 58.0
+    step: 0.1
+    unit_of_measurement: "V"
+    device_class: voltage
+    entity_category: config
+    lambda: |-
+      return x * 0.4;
+    write_lambda: |-
+      return (uint16_t)(x * 2.5);
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 7
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Boost Charge Voltage"
+    id: boost_charge_voltage
+    address: 0xE008
+    register_type: holding
+    value_type: U_WORD
+    min_value: 48.0
+    max_value: 58.0
+    step: 0.1
+    unit_of_measurement: "V"
+    device_class: voltage
+    entity_category: config
+    lambda: |-
+      return x * 0.4;
+    write_lambda: |-
+      return (uint16_t)(x * 2.5);
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 8
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Floating Charge Voltage"
+    id: floating_charge_voltage
+    address: 0xE009
+    register_type: holding
+    value_type: U_WORD
+    min_value: 48.0
+    max_value: 56.0
+    step: 0.1
+    unit_of_measurement: "V"
+    device_class: voltage
+    entity_category: config
+    lambda: |-
+      return x * 0.4;
+    write_lambda: |-
+      return (uint16_t)(x * 2.5);
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 9
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    name: "Maks. prąd ładowania z sieci (AC)"
+    id: srne_max_ac_charge_current
+    address: 0xE205
+    register_type: holding
+    value_type: U_WORD
+    min_value: 0
+    max_value: 120
+    step: 5
+    unit_of_measurement: "A"
+    icon: "mdi:transmission-tower-import"
+    entity_category: config
+    lambda: |-
+      return x * 0.1;
+    write_lambda: |-
+      return (uint16_t)(x * 10.0);
+    web_server:
+      sorting_group_id: group_settings
+      sorting_weight: 10
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    id: srne_raw_time_0xE026
+    address: 0xE026
+    value_type: U_WORD
+    min_value: 0
+    max_value: 5947
+    step: 1
+    internal: true
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    id: srne_raw_time_0xE027
+    address: 0xE027
+    value_type: U_WORD
+    min_value: 0
+    max_value: 5947
+    step: 1
+    internal: true
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    id: srne_raw_time_0xE028
+    address: 0xE028
+    value_type: U_WORD
+    min_value: 0
+    max_value: 5947
+    step: 1
+    internal: true
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    id: srne_raw_time_0xE029
+    address: 0xE029
+    value_type: U_WORD
+    min_value: 0
+    max_value: 5947
+    step: 1
+    internal: true
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    id: srne_raw_time_0xE02A
+    address: 0xE02A
+    value_type: U_WORD
+    min_value: 0
+    max_value: 5947
+    step: 1
+    internal: true
+
+  - platform: modbus_controller
+    modbus_controller_id: srne1
+    id: srne_raw_time_0xE02B
+    address: 0xE02B
+    value_type: U_WORD
+    min_value: 0
+    max_value: 5947
+    step: 1
+    internal: true
+datetime:
+  # --- SEKCJA 1 ---
+  - platform: template
+    name: "Czas rozpoczęcia ładowania sekcja 1"
+    id: srne_time_picker_1_start
+    icon: mdi:clock-start
+    type: time
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 2
+    lambda: |-
+      if (std::isnan(id(srne_raw_time_0xE026).state)) return {};
+      int raw_value = (int)id(srne_raw_time_0xE026).state;
+      int hour = (raw_value >> 8) & 0xFF;
+      int minute = raw_value & 0xFF;
+      ESPTime t;
+      t.hour = hour;
+      t.minute = minute;
+      t.second = 0;
+      return t;
+    set_action:
+      then:
+        - lambda: |-
+            int calculated_value = (x.hour << 8) | (x.minute & 0xFF);
+            auto call = id(srne_raw_time_0xE026).make_call();
+            call.set_value(calculated_value);
+            call.perform();
+
+  - platform: template
+    name: "Czas zakończenia ładowania sekcja 1"
+    id: srne_time_picker_1_end
+    icon: mdi:clock-end
+    type: time
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 3
+    lambda: |-
+      if (std::isnan(id(srne_raw_time_0xE027).state)) return {};
+      int raw_value = (int)id(srne_raw_time_0xE027).state;
+      int hour = (raw_value >> 8) & 0xFF;
+      int minute = raw_value & 0xFF;
+      ESPTime t;
+      t.hour = hour;
+      t.minute = minute;
+      t.second = 0;
+      return t;
+    set_action:
+      then:
+        - lambda: |-
+            int calculated_value = (x.hour << 8) | (x.minute & 0xFF);
+            auto call = id(srne_raw_time_0xE027).make_call();
+            call.set_value(calculated_value);
+            call.perform();
+
+  # --- SEKCJA 2 ---
+  - platform: template
+    name: "Czas rozpoczęcia ładowania sekcja 2"
+    id: srne_time_picker_2_start
+    icon: mdi:clock-start
+    type: time
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 4
+    lambda: |-
+      if (std::isnan(id(srne_raw_time_0xE028).state)) return {};
+      int raw_value = (int)id(srne_raw_time_0xE028).state;
+      int hour = (raw_value >> 8) & 0xFF;
+      int minute = raw_value & 0xFF;
+      ESPTime t;
+      t.hour = hour;
+      t.minute = minute;
+      t.second = 0;
+      return t;
+    set_action:
+      then:
+        - lambda: |-
+            int calculated_value = (x.hour << 8) | (x.minute & 0xFF);
+            auto call = id(srne_raw_time_0xE028).make_call();
+            call.set_value(calculated_value);
+            call.perform();
+
+  - platform: template
+    name: "Czas zakończenia ładowania sekcja 2"
+    id: srne_time_picker_2_end
+    icon: mdi:clock-end
+    type: time
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 5
+    lambda: |-
+      if (std::isnan(id(srne_raw_time_0xE029).state)) return {};
+      int raw_value = (int)id(srne_raw_time_0xE029).state;
+      int hour = (raw_value >> 8) & 0xFF;
+      int minute = raw_value & 0xFF;
+      ESPTime t;
+      t.hour = hour;
+      t.minute = minute;
+      t.second = 0;
+      return t;
+    set_action:
+      then:
+        - lambda: |-
+            int calculated_value = (x.hour << 8) | (x.minute & 0xFF);
+            auto call = id(srne_raw_time_0xE029).make_call();
+            call.set_value(calculated_value);
+            call.perform();
+
+  # --- SEKCJA 3 ---
+  - platform: template
+    name: "Czas rozpoczęcia ładowania sekcja 3"
+    id: srne_time_picker_3_start
+    icon: mdi:clock-start
+    type: time
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 6
+    lambda: |-
+      if (std::isnan(id(srne_raw_time_0xE02A).state)) return {};
+      int raw_value = (int)id(srne_raw_time_0xE02A).state;
+      int hour = (raw_value >> 8) & 0xFF;
+      int minute = raw_value & 0xFF;
+      ESPTime t;
+      t.hour = hour;
+      t.minute = minute;
+      t.second = 0;
+      return t;
+    set_action:
+      then:
+        - lambda: |-
+            int calculated_value = (x.hour << 8) | (x.minute & 0xFF);
+            auto call = id(srne_raw_time_0xE02A).make_call();
+            call.set_value(calculated_value);
+            call.perform();
+
+  - platform: template
+    name: "Czas zakończenia ładowania sekcja 3"
+    id: srne_time_picker_3_end
+    icon: mdi:clock-end
+    type: time
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 7
+    lambda: |-
+      if (std::isnan(id(srne_raw_time_0xE02B).state)) return {};
+      int raw_value = (int)id(srne_raw_time_0xE02B).state;
+      int hour = (raw_value >> 8) & 0xFF;
+      int minute = raw_value & 0xFF;
+      ESPTime t;
+      t.hour = hour;
+      t.minute = minute;
+      t.second = 0;
+      return t;
+    set_action:
+      then:
+        - lambda: |-
+            int calculated_value = (x.hour << 8) | (x.minute & 0xFF);
+            auto call = id(srne_raw_time_0xE02B).make_call();
+            call.set_value(calculated_value);
+            call.perform();
+switch:
+  - platform: template
+    name: "Auto-harmonogram G12 (Noc + 13:05-15:55)"
+    id: auto_g12_grid_charge
+    icon: "mdi:solar-power-variant"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    web_server:
+      sorting_group_id: group_schedules
+      sorting_weight: 20
+
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (!id(auto_g12_grid_charge).state) return;
+          auto now = id(sntp_time).now();
+          if (!now.is_valid()) return;
+
+          int now_min = now.hour * 60 + now.minute;
+
+          // Okno nocne G12: 22:05 - 05:55
+          bool in_night_window = (now_min >= (22 * 60 + 5) || now_min < (5 * 60 + 55));
+
+          // Okno popołudniowe G12: 13:05 - 15:55 (aktywne TYLKO gdy PV <= 2500W przez min. 15 min)
+          bool in_day_window = (now_min >= (13 * 60 + 5) && now_min < (15 * 60 + 55));
+          bool pv_strong = id(pv_high_power_15m).state;
+
+          std::string target_mode;
+          if (in_night_window || (in_day_window && !pv_strong)) {
+            target_mode = "Solar & Utility / Hybrid Charging (SNU)";
+          } else {
+            target_mode = "Only Solar / Only PV (OSO)";
+          }
+
+          if (id(srne_charger_source_priority).current_option() != target_mode) {
+            auto call = id(srne_charger_source_priority).make_call();
+            call.set_option(target_mode);
+            call.perform();
+          }

@@ -1,0 +1,870 @@
+substitutions:
+  hostname: 'yambms-s3'
+  friendly_name: 'YamBMS S3'
+
+  # Parametry baterii (2x 16S LiFePO4 323Ah = 646Ah)
+  yambms_bulk_v: '55.2'
+  yambms_float_v: '53.6'
+  yambms_rebulk_v: '53.3'
+  yambms_min_v: '44.8'
+
+  # uart_esp_1 -> JK BMS (przez konwerter TTL-RS485)
+  tx_pin_1: '17'
+  rx_pin_1: '18'
+  baud_rate_1: '115200'
+
+  # uart_esp_2 -> JBD BMS (UART lub przez konwerter TTL-RS485)
+  tx_pin_2: '4'
+  rx_pin_2: '5'
+  baud_rate_2: '9600'
+
+  # uart_esp_3 -> Zapasowy UART
+  tx_pin_3: '6'
+  rx_pin_3: '7'
+  baud_rate_3: '9600'
+
+  # canbus_esp32_can -> Magistrala CAN do falownika PowMr 12K3
+  tx_pin_4: '15'
+  rx_pin_4: '16'
+
+  rgb_led_pin: 'GPIO48'
+
+esphome:
+  name: ${hostname}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: "k9P2mX8vQ4wR7tY1zL6nB3cV5fG0hJ8kM2pS4dW9qA0="
+
+ota:
+  - platform: esphome
+
+logger:
+  level: INFO
+
+web_server:
+  port: 80
+  version: 3
+  auth:
+    username: admin
+    password: Oskar
+
+globals:
+  - id: inverter_last_seen
+    type: uint32_t
+    initial_value: '0'
+  - id: bms1_last_seen
+    type: uint32_t
+    initial_value: '0'
+  - id: bms2_last_seen
+    type: uint32_t
+    initial_value: '0'
+  - id: is_float_mode
+    type: bool
+    initial_value: 'false'
+  - id: eoc_counter
+    type: int
+    initial_value: '0'
+  - id: jbd_poll_cells
+    type: bool
+    initial_value: 'false'
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Warsaw
+
+uart:
+  - id: uart_esp_1
+    tx_pin: ${tx_pin_1}
+    rx_pin: ${rx_pin_1}
+    baud_rate: ${baud_rate_1}
+    rx_buffer_size: 512
+
+  - id: uart_esp_2
+    tx_pin: ${tx_pin_2}
+    rx_pin: ${rx_pin_2}
+    baud_rate: ${baud_rate_2}
+    rx_buffer_size: 256
+
+  - id: uart_esp_3
+    tx_pin: ${tx_pin_3}
+    rx_pin: ${rx_pin_3}
+    baud_rate: ${baud_rate_3}
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: status_rgb_led
+    name: "LED Status CAN RGB"
+    pin: ${rgb_led_pin}
+    num_leds: 1
+    channel_colors: GRB
+    chipset: ws2812
+    internal: true
+select:
+  - platform: template
+    id: bms_source_mode
+    name: "Wybór źródła BMS (RS485)"
+    icon: "mdi:battery-sync"
+    optimistic: true
+    restore_value: true
+    options:
+      - "Oba BMS (JK RS485 + JBD RS485)"
+      - "Tylko JK BMS 1 (RS485)"
+      - "Tylko JBD BMS 2 (RS485)"
+    initial_option: "Oba BMS (JK RS485 + JBD RS485)"
+
+  - platform: template
+    id: inverter_can_protocol
+    name: "Wybór protokołu CAN Falownika"
+    icon: "mdi:protocol"
+    optimistic: true
+    restore_value: true
+    options:
+      - "Pylontech / Victron (500kbps)"
+      - "SRNE / PowMr Native (500kbps)"
+    initial_option: "Pylontech / Victron (500kbps)"
+
+switch:
+  - platform: template
+    id: can_tx_enable
+    name: "Wysyłanie danych CAN do Falownika"
+    icon: "mdi:send-check"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  - platform: template
+    id: sniffer_inv_enable
+    name: "Sniffer CAN: Loguj Falownik"
+    icon: "mdi:magnify-scan"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+  - platform: template
+    id: auto_taper_charge
+    name: "Auto-redukcja prądu powyżej 98% SoC"
+    icon: "mdi:battery-heart-variant"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  - platform: template
+    id: cold_charge_protection
+    name: "Ochrona temperaturowa ładowania LFP"
+    icon: "mdi:thermometer-alert"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  - platform: template
+    id: grid_soc_schedule_enable
+    name: "Harmonogram limitu SoC (Taryfa nocna)"
+    icon: "mdi:calendar-clock"
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+number:
+  - platform: template
+    id: max_charge_current_limit
+    name: "Regulacja: Maks. Prąd Ładowania (CCL)"
+    unit_of_measurement: "A"
+    icon: "mdi:battery-arrow-up"
+    min_value: 0
+    max_value: 250
+    step: 5
+    initial_value: 120
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    id: max_discharge_current_limit
+    name: "Regulacja: Maks. Prąd Rozładowania (DCL)"
+    unit_of_measurement: "A"
+    icon: "mdi:battery-arrow-down"
+    min_value: 0
+    max_value: 250
+    step: 5
+    initial_value: 180
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    id: target_grid_soc_limit
+    name: "Docelowe SoC ładowania (Limit)"
+    unit_of_measurement: "%"
+    icon: "mdi:battery-charging-60"
+    min_value: 20
+    max_value: 100
+    step: 1
+    initial_value: 60
+    optimistic: true
+    restore_value: true
+
+datetime:
+  - platform: template
+    id: soc_limit_start_time
+    name: "Limit SoC: Godzina START"
+    icon: "mdi:clock-start"
+    type: time
+    initial_value: "21:05:00"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    id: soc_limit_end_time
+    name: "Limit SoC: Godzina STOP"
+    icon: "mdi:clock-end"
+    type: time
+    initial_value: "06:55:00"
+    optimistic: true
+    restore_value: true
+
+text_sensor:
+  - platform: template
+    id: charge_stage_sensor
+    name: "YamBMS Faza Ładowania (Bulk Float)"
+    icon: "mdi:battery-charging"
+
+  - platform: template
+    id: soc_schedule_status
+    name: "YamBMS Status Limitu Czasowego SoC"
+    icon: "mdi:clock-check"
+
+  - platform: template
+    id: bms_online_status
+    name: "YamBMS Status Pakietów Online"
+    icon: "mdi:lan-connect"
+
+  - platform: template
+    id: inverter_can_status
+    name: "YamBMS Status Połączenia z Falownikiem"
+    icon: "mdi:inverter"
+sensor:
+  # --- JK BMS 1 (UART 1: GPIO17/18) ---
+  - platform: template
+    id: bms1_voltage
+    name: "BMS 1 (JK) Napięcie"
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+
+  - platform: template
+    id: bms1_current
+    name: "BMS 1 (JK) Prąd"
+    unit_of_measurement: "A"
+    accuracy_decimals: 1
+
+  - platform: template
+    id: bms1_power
+    name: "BMS 1 (JK) Moc"
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      if (std::isnan(id(bms1_voltage).state) || std::isnan(id(bms1_current).state)) return NAN;
+      return id(bms1_voltage).state * id(bms1_current).state;
+
+  - platform: template
+    id: bms1_soc
+    name: "BMS 1 (JK) SoC"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: bms1_temp
+    name: "BMS 1 (JK) Temperatura"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+
+  - platform: template
+    id: bms1_min_cell
+    name: "BMS 1 (JK) Min Ogniwo"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+
+  - platform: template
+    id: bms1_max_cell
+    name: "BMS 1 (JK) Max Ogniwo"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+
+  # --- JBD BMS 2 (UART 2: GPIO4/5) ---
+  - platform: template
+    id: bms2_voltage
+    name: "BMS 2 (JBD) Napięcie"
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+
+  - platform: template
+    id: bms2_current
+    name: "BMS 2 (JBD) Prąd"
+    unit_of_measurement: "A"
+    accuracy_decimals: 1
+
+  - platform: template
+    id: bms2_power
+    name: "BMS 2 (JBD) Moc"
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      if (std::isnan(id(bms2_voltage).state) || std::isnan(id(bms2_current).state)) return NAN;
+      return id(bms2_voltage).state * id(bms2_current).state;
+
+  - platform: template
+    id: bms2_soc
+    name: "BMS 2 (JBD) SoC"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+
+  - platform: template
+    id: bms2_temp
+    name: "BMS 2 (JBD) Temperatura"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+
+  - platform: template
+    id: bms2_min_cell
+    name: "BMS 2 (JBD) Min Ogniwo"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+
+  - platform: template
+    id: bms2_max_cell
+    name: "BMS 2 (JBD) Max Ogniwo"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+
+  # --- POŁĄCZONE DANE YAMBMS ---
+  - platform: template
+    id: total_voltage
+    name: "YamBMS Napięcie Całkowite"
+    unit_of_measurement: "V"
+    accuracy_decimals: 2
+    update_interval: 1s
+    lambda: |-
+      auto mode = id(bms_source_mode).current_option();
+      float v1 = id(bms1_voltage).state;
+      float v2 = id(bms2_voltage).state;
+      if (mode == "Tylko JK BMS 1 (RS485)") return v1;
+      if (mode == "Tylko JBD BMS 2 (RS485)") return v2;
+      if (!std::isnan(v1) && !std::isnan(v2)) return (v1 + v2) / 2.0f;
+      if (!std::isnan(v1)) return v1;
+      if (!std::isnan(v2)) return v2;
+      return NAN;
+
+  - platform: template
+    id: total_current
+    name: "YamBMS Prąd Sumaryczny"
+    unit_of_measurement: "A"
+    accuracy_decimals: 1
+    update_interval: 1s
+    lambda: |-
+      auto mode = id(bms_source_mode).current_option();
+      float c1 = id(bms1_current).state;
+      float c2 = id(bms2_current).state;
+      if (mode == "Tylko JK BMS 1 (RS485)") return c1;
+      if (mode == "Tylko JBD BMS 2 (RS485)") return c2;
+      if (std::isnan(c1) && std::isnan(c2)) return NAN;
+      return (std::isnan(c1) ? 0.0f : c1) + (std::isnan(c2) ? 0.0f : c2);
+
+  - platform: template
+    id: total_power
+    name: "YamBMS Moc Netto (+Ład -Rozł)"
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      if (std::isnan(id(total_voltage).state) || std::isnan(id(total_current).state)) return NAN;
+      return id(total_voltage).state * id(total_current).state;
+
+  - platform: template
+    id: charge_power
+    name: "YamBMS Moc Ładowania"
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      float p = id(total_power).state;
+      if (std::isnan(p)) return NAN;
+      return (p > 0.0f) ? p : 0.0f;
+
+  - platform: template
+    id: discharge_power
+    name: "YamBMS Moc Rozładowania"
+    unit_of_measurement: "W"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      float p = id(total_power).state;
+      if (std::isnan(p)) return NAN;
+      return (p < 0.0f) ? -p : 0.0f;
+
+  - platform: template
+    id: total_soc
+    name: "YamBMS SoC Całkowite"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      auto mode = id(bms_source_mode).current_option();
+      float s1 = id(bms1_soc).state;
+      float s2 = id(bms2_soc).state;
+      if (mode == "Tylko JK BMS 1 (RS485)") return s1;
+      if (mode == "Tylko JBD BMS 2 (RS485)") return s2;
+      if (!std::isnan(s1) && !std::isnan(s2)) {
+        float curr = id(total_current).state;
+        if (!std::isnan(curr) && curr > 2.0f) {
+          return std::min(s1, s2);
+        }
+        return (s1 + s2) / 2.0f;
+      }
+      if (!std::isnan(s1)) return s1;
+      if (!std::isnan(s2)) return s2;
+      return NAN;
+
+  - platform: template
+    id: soc_drift_sensor
+    name: "YamBMS Rozjazd SoC (JK vs JBD)"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      float s1 = id(bms1_soc).state;
+      float s2 = id(bms2_soc).state;
+      if (std::isnan(s1) || std::isnan(s2)) return NAN;
+      return std::abs(s1 - s2);
+  - platform: template
+    id: total_min_cell
+    name: "YamBMS Min Napięcie Ogniwa"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    update_interval: 1s
+    lambda: |-
+      auto mode = id(bms_source_mode).current_option();
+      float c1 = id(bms1_min_cell).state;
+      float c2 = id(bms2_min_cell).state;
+      if (mode == "Tylko JK BMS 1 (RS485)") return c1;
+      if (mode == "Tylko JBD BMS 2 (RS485)") return c2;
+      if (!std::isnan(c1) && !std::isnan(c2)) return std::min(c1, c2);
+      if (!std::isnan(c1)) return c1;
+      if (!std::isnan(c2)) return c2;
+      return NAN;
+
+  - platform: template
+    id: total_max_cell
+    name: "YamBMS Max Napięcie Ogniwa"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    update_interval: 1s
+    lambda: |-
+      auto mode = id(bms_source_mode).current_option();
+      float c1 = id(bms1_max_cell).state;
+      float c2 = id(bms2_max_cell).state;
+      if (mode == "Tylko JK BMS 1 (RS485)") return c1;
+      if (mode == "Tylko JBD BMS 2 (RS485)") return c2;
+      if (!std::isnan(c1) && !std::isnan(c2)) return std::max(c1, c2);
+      if (!std::isnan(c1)) return c1;
+      if (!std::isnan(c2)) return c2;
+      return NAN;
+
+  - platform: template
+    id: total_cell_delta
+    name: "YamBMS Rozjazd Ogniw (Delta)"
+    unit_of_measurement: "V"
+    accuracy_decimals: 3
+    update_interval: 1s
+    lambda: |-
+      float min_v = id(total_min_cell).state;
+      float max_v = id(total_max_cell).state;
+      if (std::isnan(min_v) || std::isnan(max_v)) return NAN;
+      return max_v - min_v;
+
+  - platform: template
+    id: min_temp
+    name: "YamBMS Temperatura Minimalna"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 1s
+    lambda: |-
+      auto mode = id(bms_source_mode).current_option();
+      float t1 = id(bms1_temp).state;
+      float t2 = id(bms2_temp).state;
+      if (mode == "Tylko JK BMS 1 (RS485)") return t1;
+      if (mode == "Tylko JBD BMS 2 (RS485)") return t2;
+      if (!std::isnan(t1) && !std::isnan(t2)) return std::min(t1, t2);
+      if (!std::isnan(t1)) return t1;
+      if (!std::isnan(t2)) return t2;
+      return 20.0f;
+
+  - platform: template
+    id: max_temp
+    name: "YamBMS Temperatura Maksymalna"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 1s
+    lambda: |-
+      auto mode = id(bms_source_mode).current_option();
+      float t1 = id(bms1_temp).state;
+      float t2 = id(bms2_temp).state;
+      if (mode == "Tylko JK BMS 1 (RS485)") return t1;
+      if (mode == "Tylko JBD BMS 2 (RS485)") return t2;
+      if (!std::isnan(t1) && !std::isnan(t2)) return std::max(t1, t2);
+      if (!std::isnan(t1)) return t1;
+      if (!std::isnan(t2)) return t2;
+      return 25.0f;
+
+  - platform: template
+    id: effective_cvl_sensor
+    name: "YamBMS Aktywne Napięcie Ładowania (CVL)"
+    unit_of_measurement: "V"
+    accuracy_decimals: 1
+    update_interval: 1s
+
+  - platform: template
+    id: effective_ccl_sensor
+    name: "YamBMS Aktywny Limit Ładowania (CCL)"
+    unit_of_measurement: "A"
+    accuracy_decimals: 0
+    update_interval: 1s
+
+  - platform: template
+    id: effective_dcl_sensor
+    name: "YamBMS Aktywny Limit Rozładowania (DCL)"
+    unit_of_measurement: "A"
+    accuracy_decimals: 0
+    update_interval: 1s
+
+canbus:
+  - platform: esp32_can
+    id: canbus_esp32_can
+    tx_pin: ${tx_pin_4}
+    rx_pin: ${rx_pin_4}
+    can_id: 4
+    bit_rate: 500kbps
+    on_frame:
+      - can_id: 0x000
+        can_id_mask: 0x000
+        then:
+          - lambda: |-
+              id(inverter_last_seen) = millis();
+              if (id(sniffer_inv_enable).state) {
+                std::string hex_str;
+                char byte_buf[4];
+                for (size_t i = 0; i < x.size() && i < 8; i++) {
+                  snprintf(byte_buf, sizeof(byte_buf), "%02X ", x[i]);
+                  hex_str += byte_buf;
+                }
+                ESP_LOGI("SNIFFER_INV", "STD ID=0x%03X [%dB]: %s", (unsigned int)can_id, (int)x.size(), hex_str.c_str());
+              }
+interval:
+  - interval: 2s
+    then:
+      - lambda: |-
+          // --- ODCZYT ODPOWIEDZI Z JK BMS 1 ---
+          std::vector<uint8_t> jk_rx;
+          while (id(uart_esp_1).available()) {
+            uint8_t b;
+            if (id(uart_esp_1).read_byte(&b)) jk_rx.push_back(b);
+          }
+          for (size_t i = 0; i + 15 < jk_rx.size(); i++) {
+            if (jk_rx[i] == 0x4E && jk_rx[i + 1] == 0x57) {
+              uint16_t len = (jk_rx[i + 2] << 8) | jk_rx[i + 3];
+              if (i + 2 + len <= jk_rx.size()) {
+                id(bms1_last_seen) = millis();
+                size_t pos = i + 11;
+                size_t end_pos = i + 2 + len - 9;
+                while (pos + 2 < end_pos) {
+                  uint8_t tag = jk_rx[pos];
+                  if (tag == 0x79) {
+                    uint8_t cell_bytes = jk_rx[pos + 1];
+                    float min_c = 9.9f;
+                    float max_c = 0.0f;
+                    for (size_t k = 0; k + 2 < cell_bytes && (pos + 2 + k + 2) < end_pos; k += 3) {
+                      uint16_t raw_mv = (jk_rx[pos + 2 + k + 1] << 8) | jk_rx[pos + 2 + k + 2];
+                      float v_c = raw_mv * 0.001f;
+                      if (v_c > 1.5f && v_c < 4.5f) {
+                        if (v_c < min_c) min_c = v_c;
+                        if (v_c > max_c) max_c = v_c;
+                      }
+                    }
+                    if (max_c > 0.0f && min_c < 9.0f) {
+                      id(bms1_min_cell).publish_state(min_c);
+                      id(bms1_max_cell).publish_state(max_c);
+                    }
+                    pos += 2 + cell_bytes;
+                  } else if (tag == 0x80 || tag == 0x81 || tag == 0x82) {
+                    if (tag == 0x82) {
+                      int16_t raw_t = (int16_t)((jk_rx[pos + 1] << 8) | jk_rx[pos + 2]);
+                      float temp_c = (raw_t > 100) ? -(raw_t - 100) : raw_t;
+                      id(bms1_temp).publish_state(temp_c);
+                    }
+                    pos += 3;
+                  } else if (tag == 0x83) {
+                    uint16_t raw_v = (jk_rx[pos + 1] << 8) | jk_rx[pos + 2];
+                    id(bms1_voltage).publish_state(raw_v * 0.01f);
+                    pos += 3;
+                  } else if (tag == 0x84) {
+                    uint16_t raw_c = (jk_rx[pos + 1] << 8) | jk_rx[pos + 2];
+                    float amps = (raw_c & 0x7FFF) * 0.01f;
+                    if ((raw_c & 0x8000) == 0) amps = -amps;
+                    id(bms1_current).publish_state(amps);
+                    pos += 3;
+                  } else if (tag == 0x85) {
+                    id(bms1_soc).publish_state((float)jk_rx[pos + 1]);
+                    pos += 2;
+                  } else if (tag == 0x86) {
+                    pos += 2;
+                  } else if (tag == 0x87 || tag == 0x89 || tag == 0x8A || tag == 0x8B || tag == 0x8C || tag == 0x8E || tag == 0x8F || tag == 0x90) {
+                    pos += (tag == 0x89) ? 5 : 3;
+                  } else {
+                    break;
+                  }
+                }
+                break;
+              }
+            }
+          }
+          std::vector<uint8_t> jk_req = {
+            0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
+            0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x68, 0x00, 0x00, 0x01, 0x29
+          };
+          id(uart_esp_1).write_array(jk_req.data(), jk_req.size());
+
+          // --- ODCZYT ODPOWIEDZI Z JBD BMS 2 ---
+          std::vector<uint8_t> jbd_rx;
+          while (id(uart_esp_2).available()) {
+            uint8_t b;
+            if (id(uart_esp_2).read_byte(&b)) jbd_rx.push_back(b);
+          }
+          for (size_t i = 0; i + 6 < jbd_rx.size(); i++) {
+            if (jbd_rx[i] == 0xDD && jbd_rx[i + 2] == 0x00) {
+              uint8_t cmd = jbd_rx[i + 1];
+              uint8_t len = jbd_rx[i + 3];
+              if (i + 7 + len <= jbd_rx.size() && jbd_rx[i + 6 + len] == 0x77) {
+                id(bms2_last_seen) = millis();
+                if (cmd == 0x03 && len >= 23) {
+                  uint16_t raw_v = (jbd_rx[i + 4] << 8) | jbd_rx[i + 5];
+                  int16_t raw_c = (int16_t)((jbd_rx[i + 6] << 8) | jbd_rx[i + 7]);
+                  uint8_t soc_pct = jbd_rx[i + 23];
+                  id(bms2_voltage).publish_state(raw_v * 0.01f);
+                  id(bms2_current).publish_state(raw_c * 0.01f);
+                  id(bms2_soc).publish_state((float)soc_pct);
+                  if (len >= 25) {
+                    uint16_t raw_t = (jbd_rx[i + 27] << 8) | jbd_rx[i + 28];
+                    id(bms2_temp).publish_state((raw_t - 2731) * 0.1f);
+                  }
+                } else if (cmd == 0x04 && len >= 4) {
+                  float min_c = 9.9f;
+                  float max_c = 0.0f;
+                  for (size_t k = 0; k + 1 < len; k += 2) {
+                    uint16_t raw_mv = (jbd_rx[i + 4 + k] << 8) | jbd_rx[i + 5 + k];
+                    float v_c = raw_mv * 0.001f;
+                    if (v_c > 1.5f && v_c < 4.5f) {
+                      if (v_c < min_c) min_c = v_c;
+                      if (v_c > max_c) max_c = v_c;
+                    }
+                  }
+                  if (max_c > 0.0f && min_c < 9.0f) {
+                    id(bms2_min_cell).publish_state(min_c);
+                    id(bms2_max_cell).publish_state(max_c);
+                  }
+                }
+              }
+            }
+          }
+          if (!id(jbd_poll_cells)) {
+            std::vector<uint8_t> jbd_req_info = {0xDD, 0xA5, 0x03, 0x00, 0xFF, 0xFD, 0x77};
+            id(uart_esp_2).write_array(jbd_req_info.data(), jbd_req_info.size());
+          } else {
+            std::vector<uint8_t> jbd_req_cells = {0xDD, 0xA5, 0x04, 0x00, 0xFF, 0xFC, 0x77};
+            id(uart_esp_2).write_array(jbd_req_cells.data(), jbd_req_cells.size());
+          }
+          id(jbd_poll_cells) = !id(jbd_poll_cells);
+  - interval: 1s
+    then:
+      - lambda: |-
+          uint32_t now = millis();
+          bool inv_ok = (id(inverter_last_seen) > 0) && ((now - id(inverter_last_seen)) < 5000);
+          bool bms1_ok = (id(bms1_last_seen) > 0) && ((now - id(bms1_last_seen)) < 8000);
+          bool bms2_ok = (id(bms2_last_seen) > 0) && ((now - id(bms2_last_seen)) < 8000);
+
+          auto mode = id(bms_source_mode).current_option();
+          bool use_bms1 = (mode != "Tylko JBD BMS 2 (RS485)") && bms1_ok;
+          bool use_bms2 = (mode != "Tylko JK BMS 1 (RS485)") && bms2_ok;
+          bool any_bms_active = use_bms1 || use_bms2;
+
+          id(inverter_can_status).publish_state(inv_ok ? "Online" : "Offline");
+          if (bms1_ok && bms2_ok) id(bms_online_status).publish_state("JK (RS485) + JBD (RS485) Online");
+          else if (bms1_ok) id(bms_online_status).publish_state("Tylko JK BMS 1 (RS485) Online");
+          else if (bms2_ok) id(bms_online_status).publish_state("Tylko JBD BMS 2 (RS485) Online");
+          else id(bms_online_status).publish_state("Brak komunikacji RS485 z BMS");
+
+          auto call = id(status_rgb_led).turn_on();
+          call.set_brightness(0.3);
+          if (inv_ok && any_bms_active) {
+            call.set_rgb(0.0, 1.0, 0.0);
+          } else if (any_bms_active && !inv_ok) {
+            call.set_rgb(0.0, 0.0, 1.0);
+          } else if (inv_ok) {
+            call.set_rgb(1.0, 0.5, 0.0);
+          } else {
+            call.set_rgb(1.0, 0.0, 0.0);
+          }
+          call.perform();
+
+          float v = id(total_voltage).state;
+          float c = id(total_current).state;
+          float soc = id(total_soc).state;
+          float t_min = id(min_temp).state;
+          float cell_max = id(total_max_cell).state;
+
+          if (!std::isnan(v) && !std::isnan(c)) {
+            if (!id(is_float_mode)) {
+              // Trzymaj Bulk (55.2V) dłużej (prąd < 5A przez 3 minuty), aby JBD zdążył zresetować 100% SoC
+              if (v >= (${yambms_bulk_v} - 0.15f) && c >= 0.0f && c < 5.0f) {
+                id(eoc_counter)++;
+                if (id(eoc_counter) >= 180) {
+                  id(is_float_mode) = true;
+                  id(eoc_counter) = 0;
+                }
+              } else {
+                id(eoc_counter) = 0;
+              }
+            } else {
+              if (v <= ${yambms_rebulk_v}) {
+                id(is_float_mode) = false;
+              }
+            }
+          }
+
+          float cvl = id(is_float_mode) ? ${yambms_float_v} : ${yambms_bulk_v};
+          float ccl = id(max_charge_current_limit).state;
+          float dcl = id(max_discharge_current_limit).state;
+
+          // Sprawdzanie harmonogramu czasowego limitu SoC (np. 21:05 - 06:55 -> max 60%, w dzień 100% z PV)
+          auto time_now = id(sntp_time).now();
+          bool in_soc_schedule = false;
+          if (id(grid_soc_schedule_enable).state && time_now.is_valid()) {
+            int now_min = time_now.hour * 60 + time_now.minute;
+            int start_min = id(soc_limit_start_time).hour * 60 + id(soc_limit_start_time).minute;
+            int end_min = id(soc_limit_end_time).hour * 60 + id(soc_limit_end_time).minute;
+
+            if (start_min <= end_min) {
+              in_soc_schedule = (now_min >= start_min && now_min < end_min);
+            } else {
+              in_soc_schedule = (now_min >= start_min || now_min < end_min);
+            }
+          }
+
+          if (!id(grid_soc_schedule_enable).state) {
+            id(soc_schedule_status).publish_state("Wyłączony (100% dla PV)");
+          } else if (!time_now.is_valid()) {
+            id(soc_schedule_status).publish_state("Oczekiwanie na czas SNTP...");
+          } else if (in_soc_schedule) {
+            id(soc_schedule_status).publish_state("Aktywny limit nocny SoC");
+          } else {
+            id(soc_schedule_status).publish_state("Poza oknem (100% dla PV)");
+          }
+
+          if (!any_bms_active) {
+            ccl = 0.0f;
+            dcl = 0.0f;
+          } else {
+            // Ochrona niskotemperaturowa ogniw LiFePO4 (16S)
+            if (id(cold_charge_protection).state && !std::isnan(t_min)) {
+              if (t_min < 2.0f) {
+                ccl = 0.0f;
+              } else if (t_min < 6.0f) {
+                ccl = std::min(ccl, 20.0f);
+              } else if (t_min < 10.0f) {
+                ccl = std::min(ccl, 50.0f);
+              } else if (t_min < 15.0f) {
+                ccl = std::min(ccl, 90.0f);
+              }
+            }
+            // Auto-redukcja przy końcu ładowania (>98% SoC lub ogniwo >= 3.46V)
+            if (id(auto_taper_charge).state) {
+              if (!std::isnan(soc) && soc >= 98.0f) {
+                ccl = std::min(ccl, 20.0f);
+              }
+              if (!std::isnan(cell_max) && cell_max >= 3.46f) {
+                ccl = std::min(ccl, 15.0f);
+              }
+            }
+            // Zastosowanie limitu SoC w wyznaczonym oknie czasowym
+            if (in_soc_schedule && !std::isnan(soc)) {
+              if (soc >= id(target_grid_soc_limit).state) {
+                ccl = 0.0f;
+              }
+            }
+          }
+
+          id(effective_cvl_sensor).publish_state(cvl);
+          id(effective_ccl_sensor).publish_state(ccl);
+          id(effective_dcl_sensor).publish_state(dcl);
+          id(charge_stage_sensor).publish_state(id(is_float_mode) ? "Float (${yambms_float_v}V)" : "Bulk (${yambms_bulk_v}V)");
+
+          if (id(can_tx_enable).state && any_bms_active) {
+            uint16_t raw_cvl = (uint16_t)(cvl * 10.0f);
+            uint16_t raw_ccl = (uint16_t)(ccl * 10.0f);
+            uint16_t raw_dcl = (uint16_t)(dcl * 10.0f);
+            uint16_t raw_min_v = (uint16_t)(${yambms_min_v} * 10.0f);
+
+            std::vector<uint8_t> f351 = {
+              (uint8_t)(raw_cvl & 0xFF), (uint8_t)((raw_cvl >> 8) & 0xFF),
+              (uint8_t)(raw_ccl & 0xFF), (uint8_t)((raw_ccl >> 8) & 0xFF),
+              (uint8_t)(raw_dcl & 0xFF), (uint8_t)((raw_dcl >> 8) & 0xFF),
+              (uint8_t)(raw_min_v & 0xFF), (uint8_t)((raw_min_v >> 8) & 0xFF)
+            };
+            id(canbus_esp32_can).send_data(0x351, false, f351);
+
+            uint16_t raw_soc = std::isnan(soc) ? 50 : (uint16_t)soc;
+            std::vector<uint8_t> f355 = {
+              (uint8_t)(raw_soc & 0xFF), (uint8_t)((raw_soc >> 8) & 0xFF),
+              0x64, 0x00
+            };
+            id(canbus_esp32_can).send_data(0x355, false, f355);
+
+            int16_t raw_v = std::isnan(v) ? 5200 : (int16_t)(v * 100.0f);
+            int16_t raw_c = std::isnan(c) ? 0 : (int16_t)(c * 10.0f);
+            int16_t raw_t = std::isnan(id(max_temp).state) ? 200 : (int16_t)(id(max_temp).state * 10.0f);
+            std::vector<uint8_t> f356 = {
+              (uint8_t)(raw_v & 0xFF), (uint8_t)((raw_v >> 8) & 0xFF),
+              (uint8_t)(raw_c & 0xFF), (uint8_t)((raw_c >> 8) & 0xFF),
+              (uint8_t)(raw_t & 0xFF), (uint8_t)((raw_t >> 8) & 0xFF)
+            };
+            id(canbus_esp32_can).send_data(0x356, false, f356);
+
+            uint8_t active_bms = (use_bms1 ? 1 : 0) + (use_bms2 ? 1 : 0);
+            std::vector<uint8_t> f359 = {0x00, 0x00, 0x00, 0x00, active_bms, 0x50, 0x4E, 0x00};
+            id(canbus_esp32_can).send_data(0x359, false, f359);
+
+            uint8_t req_flags = 0x00;
+            if (ccl > 0.0f) req_flags |= 0x80;
+            if (dcl > 0.0f) req_flags |= 0x40;
+            std::vector<uint8_t> f35C = {req_flags, 0x00};
+            id(canbus_esp32_can).send_data(0x35C, false, f35C);
+
+            if (id(inverter_can_protocol).current_option() == "SRNE / PowMr Native (500kbps)") {
+              std::vector<uint8_t> f35E = {'S', 'R', 'N', 'E', ' ', ' ', ' ', ' '};
+              id(canbus_esp32_can).send_data(0x35E, false, f35E);
+            } else {
+              std::vector<uint8_t> f35E = {'P', 'Y', 'L', 'O', 'N', ' ', ' ', ' '};
+              id(canbus_esp32_can).send_data(0x35E, false, f35E);
+            }
+          }
